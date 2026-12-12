@@ -92,6 +92,18 @@ function App() {
   },[session?.user?.id,activeSuggestion?.id]);
 
   useEffect(()=>{if(!chatMinimized&&activeSuggestion?.id)chatEndRef.current?.scrollIntoView({behavior:'smooth',block:'end'});},[suggestionMessages,chatMinimized,activeSuggestion?.id]);
+  
+  useEffect(()=>{
+    if(!session?.user||!profile)return;
+    let active=true;
+    const channel=supabase.channel('daily-schedule-collaboration')
+      .on('postgres_changes',{event:'*',schema:'public',table:'daily_schedule_items'},async()=>{
+        const {data,error}=await supabase.from('daily_schedule_items').select('*').eq('schedule_date',today()).order('event_time');
+        if(active&&!error)setDailySchedule(data||[]);
+      })
+      .subscribe();
+    return()=>{active=false;supabase.removeChannel(channel);};
+  },[session?.user?.id,profile?.user_id]);
 
   const loadProfile = useCallback(async (user) => {
     if (!user) { setProfile(null); return; }
@@ -365,9 +377,35 @@ function App() {
     await writeLog(existing?'Agenda editada':'Agenda publicada',date+' '+normalizedTime+' · '+(values.event||'Evento')+' · Anfitrião '+(values.host_id||'—')+(isRescheduled?' · Novo horário '+targetDate+' '+targetTime.slice(0,5):''),'agenda_entries',savedOriginal.id);
     return {original:savedOriginal,moved:movedEntry};
   };
-  const saveDailySchedule=async(form)=>{if(!canManageDailySchedule)throw new Error('Sem permissão.');const payload={schedule_date:today(),category:form.category,event_name:form.event_name.trim(),event_time:form.event_time,created_by:form.created_by||session.user.id,updated_by:session.user.id,updated_at:new Date().toISOString()};const q=form.id?supabase.from('daily_schedule_items').update(payload).eq('id',form.id):supabase.from('daily_schedule_items').insert(payload);const {error}=await q;if(error)throw error;await writeLog(form.id?'Cronograma editado':'Cronograma publicado',payload.category+' · '+payload.event_name+' · '+payload.event_time,'daily_schedule_items',form.id);setModal(null);await loadData();notify('Cronograma salvo.');};
-  const addDailyDraftItem=()=>{const name=dailyDraftName.trim();if(!name||!dailyDraftTime)return notify('Informe o nome do evento e o horário.');setDailyDraft(old=>[...(old||[]),{event_name:name,event_time:dailyDraftTime,category:dailyDraftCategory}].sort((a,b)=>a.event_time.localeCompare(b.event_time)));setDailyDraftName('');};
-  const beginDailyScheduleEdit=()=>{setDailyDraft(dailySchedule.map(x=>({...x})));setDailyDraftName('');};
+  const saveDailySchedule=async(form)=>{
+    if(!canManageDailySchedule)throw new Error('Sem permissão para editar o cronograma.');
+    const payload={schedule_date:today(),category:form.category,event_name:String(form.event_name||'').trim(),event_time:form.event_time,created_by:form.created_by||session.user.id,updated_by:session.user.id,updated_at:new Date().toISOString()};
+    if(!payload.event_name||!payload.event_time)throw new Error('Informe o nome do evento e o horário.');
+    let saved;
+    if(form.id){
+      let query=supabase.from('daily_schedule_items').update(payload).eq('id',form.id);
+      if(form.original_updated_at)query=query.eq('updated_at',form.original_updated_at);
+      const result=await query.select().maybeSingle();
+      if(result.error)throw result.error;
+      if(!result.data)throw new Error('Este item foi alterado por outra pessoa enquanto você editava. Atualize a lista e tente novamente.');
+      saved=result.data;
+    }else{
+      const result=await supabase.from('daily_schedule_items').insert(payload).select().single();
+      if(result.error)throw result.error;
+      saved=result.data;
+    }
+    setDailySchedule(old=>[...old.filter(x=>x.id!==saved.id),saved].sort((a,b)=>String(a.event_time||'').localeCompare(String(b.event_time||''))));
+    await writeLog(form.id?'Cronograma editado':'Item adicionado ao cronograma',payload.category+' · '+payload.event_name+' · '+payload.event_time,'daily_schedule_items',saved.id);
+    setModal(null);
+    notify('Alteração salva e sincronizada para todos.');
+  };
+  const addDailyDraftItem=async()=>{
+    const name=dailyDraftName.trim();
+    if(!name||!dailyDraftTime)return notify('Informe o nome do evento e o horário.');
+    try{await saveDailySchedule({event_name:name,event_time:dailyDraftTime,category:dailyDraftCategory});setDailyDraftName('');}
+    catch(e){notify(errText(e));}
+  };
+  const beginDailyScheduleEdit=()=>{setDailyDraft([]);setDailyDraftName('');};
   const cancelDailyScheduleEdit=()=>{setDailyDraft(null);setDailyDraftName('');};
   const renderDailyScheduleImage=async(items)=>{
     const img=new Image();img.src='/cronograma-template.png';await img.decode();
@@ -418,10 +456,40 @@ function App() {
     drawHighlight('21:00',210,520);drawHighlight('22:00',900,560);
     return await new Promise((resolve,reject)=>canvas.toBlob(blob=>blob?resolve(blob):reject(new Error('Não foi possível gerar a imagem do cronograma.')),'image/png'));
   };
-  useEffect(()=>{if(!dailySchedule.length||!session?.user||!profile)return;let active=true;(async()=>{try{const imageBlob=await renderDailyScheduleImage(dailySchedule);const {error}=await supabase.storage.from('lisboa-media').upload('cronogramas/'+today()+'.png',imageBlob,{upsert:true,contentType:'image/png'});if(error)throw error;if(active)setDailyImageVersion(v=>v+1);}catch(e){console.warn('Não foi possível atualizar a formatação do cronograma já publicado:',errText(e));}})();return()=>{active=false;};},[dailySchedule,session?.user?.id,profile?.user_id]);
-  const postDailySchedule=async()=>{if(!canManageDailySchedule)return notify('Sem permissão.');const items=dailyDraft||[];if(!items.length)return notify('Adicione pelo menos um evento antes de finalizar.');setBusy(true);try{const imageBlob=await renderDailyScheduleImage(items);const existingIds=items.filter(x=>x.id).map(x=>x.id);for(const item of items){const payload={schedule_date:today(),category:item.category,event_name:item.event_name.trim(),event_time:item.event_time,created_by:item.id?(item.created_by||session.user.id):session.user.id,updated_by:session.user.id,updated_at:new Date().toISOString()};const result=item.id?await supabase.from('daily_schedule_items').update(payload).eq('id',item.id):await supabase.from('daily_schedule_items').insert(payload);if(result.error)throw result.error;}const removed=dailySchedule.filter(x=>!existingIds.includes(x.id));if(removed.length){const {error}=await supabase.from('daily_schedule_items').delete().in('id',removed.map(x=>x.id));if(error)throw error;}const imagePath='cronogramas/'+today()+'.png';const {error:imageError}=await supabase.storage.from('lisboa-media').upload(imagePath,imageBlob,{upsert:true,contentType:'image/png'});if(imageError)throw imageError;await writeLog(dailySchedule.length?'Cronograma atualizado':'Cronograma publicado',items.length+' item(ns) no cronograma','daily_schedule_items');setDailyDraft(null);setDailyImageVersion(v=>v+1);await loadData();notify('Cronograma publicado e imagem gerada com sucesso.');}catch(e){notify(errText(e));}finally{setBusy(false);}};
+  const dailyImageRenderVersion=useRef(0);
+  useEffect(()=>{
+    if(!session?.user||!profile)return;
+    let active=true;
+    const version=++dailyImageRenderVersion.current;
+    (async()=>{
+      try{
+        const imagePath='cronogramas/'+today()+'.png';
+        if(!dailySchedule.length){
+          const {error}=await supabase.storage.from('lisboa-media').remove([imagePath]);
+          if(error)console.warn('Não foi possível limpar a imagem do cronograma vazio:',error.message);
+          if(active&&version===dailyImageRenderVersion.current)setDailyImageVersion(v=>v+1);
+          return;
+        }
+        const imageBlob=await renderDailyScheduleImage(dailySchedule);
+        if(!active||version!==dailyImageRenderVersion.current)return;
+        const {error}=await supabase.storage.from('lisboa-media').upload(imagePath,imageBlob,{upsert:true,contentType:'image/png'});
+        if(error)throw error;
+        if(active&&version===dailyImageRenderVersion.current)setDailyImageVersion(v=>v+1);
+      }catch(e){console.warn('Não foi possível atualizar a imagem do cronograma:',errText(e));}
+    })();
+    return()=>{active=false;};
+  },[dailySchedule,session?.user?.id,profile?.user_id]);
   const downloadDailyScheduleImage=()=>{const url=supabase.storage.from('lisboa-media').getPublicUrl('cronogramas/'+today()+'.png').data.publicUrl;const a=document.createElement('a');a.href=url;a.download='lisboa-eventos-cronograma-'+today()+'.png';a.target='_blank';document.body.appendChild(a);a.click();a.remove();};
   const copyDailyScheduleImage=async()=>{try{const url=supabase.storage.from('lisboa-media').getPublicUrl('cronogramas/'+today()+'.png').data.publicUrl;const response=await fetch(url);if(!response.ok)throw new Error('Não foi possível acessar a imagem publicada.');const blob=await response.blob();if(!navigator.clipboard?.write||!window.ClipboardItem)throw new Error('Seu navegador não permite copiar imagens. Use Baixar imagem.');await navigator.clipboard.write([new ClipboardItem({[blob.type]:blob})]);notify('Imagem copiada.');}catch(e){notify(errText(e));}};
+  const deleteDailyScheduleItem=async(item)=>{
+    if(!canManageDailySchedule)return notify('Sem permissão para editar o cronograma.');
+    if(!confirm('Remover o item “'+item.event_name+'” do cronograma?'))return;
+    const {error}=await supabase.from('daily_schedule_items').delete().eq('id',item.id);
+    if(error)return notify(errText(error));
+    setDailySchedule(old=>old.filter(x=>x.id!==item.id));
+    await writeLog('Item removido do cronograma',item.category+' · '+item.event_name+' · '+item.event_time,'daily_schedule_items',item.id);
+    notify('Item removido e sincronizado.');
+  };
   const deleteDailySchedulePost=async()=>{if(!canManageDailySchedule||!confirm('Excluir o cronograma de hoje e a imagem publicada?'))return;setBusy(true);try{const {error}=await supabase.from('daily_schedule_items').delete().eq('schedule_date',today());if(error)throw error;const {error:storageError}=await supabase.storage.from('lisboa-media').remove(['cronogramas/'+today()+'.png']);if(storageError)console.warn('Imagem não removida:',storageError.message);await writeLog('Cronograma excluído','Cronograma e imagem do dia','daily_schedule_items');setDailyDraft(null);setDailyImageVersion(v=>v+1);await loadData();notify('Cronograma e imagem excluídos.');}catch(e){notify(errText(e));}finally{setBusy(false);}};
   const saveAvailability = async (form) => {
     const absent=Boolean(form.is_absent);
@@ -568,7 +636,7 @@ function App() {
       {page==='Avisos' && <section className="panel"><div className="panel-head"><div><h2>Avisos</h2><p>Comunicados oficiais para toda a equipe.</p></div>{(['Responsável','Responsável Geral'].includes(profile.role)||isDev)&&<button className="primary" onClick={()=>setModal({type:'announcement',data:{title:'',content:''}})}>＋ Publicar aviso</button>}</div>{announcements.length===0?<Empty text="Nenhum aviso publicado."/>:<div className="announcement-list">{announcements.map(a=><article className="goal-card announcement-card" key={a.id}><span className="tag">AVISO</span>{a.title&&<h3>{a.title}</h3>}<div className="goal-description" dangerouslySetInnerHTML={{__html:safeGoalHtml(a.content||'')}}/>{a.image_path&&<img className="announcement-image" src={supabase.storage.from('lisboa-media').getPublicUrl(a.image_path).data.publicUrl} alt={a.title||'Imagem do aviso'}/>}<small className="announcement-meta">Publicado por {members.find(m=>m.user_id===a.created_by)?.name||'Equipe'} · {new Date(a.created_at).toLocaleString('pt-BR')}</small>{(['Responsável','Responsável Geral'].includes(profile.role)||isDev)&&<div className="row-actions"><button className="small-button danger-button" onClick={()=>deleteAnnouncement(a)}>Excluir aviso</button></div>}</article>)}</div>}</section>}
       {page==='Equipe' && canViewTeam && <section className="panel"><div className="panel-head"><div><h2>Equipe</h2></div></div><input className="search" placeholder="Buscar por nome, ID ou cargo…" value={search} onChange={e=>setSearch(e.target.value)}/><div className="table-wrap"><table><thead><tr><th>MEMBRO</th><th>ID</th><th>CARGO</th><th>EVENTOS</th><th>STATUS</th>{canViewMemberDataButton&&<th>AÇÕES</th>}</tr></thead><tbody>{filteredMembers.map(m=><tr key={m.user_id}><td><div className="member-cell">{m.avatar_url?<img className="member-avatar" src={supabase.storage.from('lisboa-media').getPublicUrl(m.avatar_url).data.publicUrl} alt={'Foto de '+m.name}/>:<span className="member-avatar placeholder">{m.name?.slice(0,1)?.toUpperCase()}</span>}<b>{m.name} {m.tags?.includes('DEV')?'⚙️':''} {m.tags?.includes('Telador')?'👁️‍🗨️':''}</b></div></td><td>{m.staff_id}</td><td>{m.role}</td><td>{memberEventCount(m.user_id)}</td><td><span className={`status ${m.status==='Ativo'?'good':'bad'}`}>{m.status}</span></td>{canViewMemberDataButton&&<td><div className="row-actions">{canEditMemberData&&<button className="small-button" onClick={()=>setModal({type:'member',data:{...m,mode:'edit'}})}>Dados</button>}</div></td>}</tr>)}</tbody></table></div></section>}
       {page==='Metas' && <section className="panel"><div className="panel-head"><div><h2>Metas da equipe</h2></div>{isAdmin&&<button className="primary" onClick={()=>setModal({type:'goal',data:{target_quantity:1}})}>＋ Nova meta</button>}</div>{goals.length===0?<Empty text="Nenhuma meta cadastrada."/>:<div className="goal-list">{goals.map(g=><article className="goal-card" key={g.id}><span className="tag">META</span><h3>{g.title}</h3><div className="goal-description" dangerouslySetInnerHTML={{__html:safeGoalHtml(g.description||'')}}/>{g.responsible_id&&<p><b>Membro:</b> {members.find(m=>m.user_id===g.responsible_id)?.name||'Membro'}</p>}{g.responsible_id&&<p><b>Progresso:</b> {eventCountForMember(g.responsible_id,g.period_start?new Date(g.period_start+'T00:00:00'):null,g.period_end?new Date(new Date(g.period_end+'T00:00:00').getTime()+86400000):null)} / {g.target_quantity} eventos</p>}{isAdmin&&<div className="row-actions"><button className="small-button" onClick={()=>setModal({type:'goal',data:g})}>Editar</button><button className="small-button danger-button" onClick={()=>deleteGoal(g)}>Excluir</button></div>}</article>)}</div>}</section>}
-      {page==='Cronograma' && <section className="panel cronograma-manager"><div className="panel-head"><div><h2>Cronograma do dia</h2></div>{dailyDraft===null&&canManageDailySchedule&&<button className="primary" onClick={beginDailyScheduleEdit}>＋ POSTAR CRONOGRAMA</button>}</div>{dailyDraft!==null&&canManageDailySchedule&&<><div className="cronograma-form"><label>Evento<input value={dailyDraftName} onChange={e=>setDailyDraftName(e.target.value)} placeholder="Nome do evento"/></label><label>Horário<input type="time" value={dailyDraftTime} onChange={e=>setDailyDraftTime(e.target.value)}/></label><label>Tipo<select value={dailyDraftCategory} onChange={e=>setDailyDraftCategory(e.target.value)}><option>EVENTOS</option><option>PVP</option><option>ENTRETENIMENTO</option></select></label><button className="secondary" type="button" onClick={addDailyDraftItem}>Adicionar</button></div><div className="cronograma-draft-list">{dailyDraft.map((item,index)=><div key={item.id||index}><b>{item.event_time} · {item.event_name}</b><span>{item.category}</span><button className="small-button danger-button" onClick={()=>setDailyDraft(old=>old.filter((_,i)=>i!==index))}>Remover</button></div>)}</div><div className="row-actions"><button className="secondary" onClick={cancelDailyScheduleEdit}>Cancelar</button><button className="primary" disabled={busy||!dailyDraft.length} onClick={postDailySchedule}>{busy?'Gerando imagem…':'Finalizar e gerar imagem'}</button></div></>}{dailyDraft===null&&dailySchedule.length>0&&<><div className="cronograma-posted-head"><b>Cronograma publicado</b>{canManageDailySchedule&&<div className="row-actions"><button className="secondary" onClick={beginDailyScheduleEdit}>Editar cronograma</button><button className="small-button danger-button" onClick={deleteDailySchedulePost}>Excluir cronograma e imagem</button></div>}</div><div className="row-actions"><button className="secondary" onClick={copyDailyScheduleImage}>Copiar imagem</button><button className="secondary" onClick={downloadDailyScheduleImage}>Baixar imagem</button></div><img className="cronograma-generated-image" src={supabase.storage.from('lisboa-media').getPublicUrl('cronogramas/'+today()+'.png').data.publicUrl+'?v='+dailyImageVersion} alt="Cronograma do dia publicado"/></>}{dailyDraft===null&&dailySchedule.length===0&&<Empty text="Nenhum cronograma publicado hoje."/>}</section>}
+      {page==='Cronograma' && <section className="panel cronograma-manager"><div className="panel-head"><div><h2>Cronograma do dia</h2><p>As alterações são salvas individualmente e sincronizadas em tempo real.</p></div>{dailyDraft===null&&canManageDailySchedule&&<button className="primary" onClick={beginDailyScheduleEdit}>＋ EDITAR CRONOGRAMA</button>}</div>{dailyDraft!==null&&canManageDailySchedule&&<><div className="cronograma-form"><label>Evento<input value={dailyDraftName} onChange={e=>setDailyDraftName(e.target.value)} placeholder="Nome do evento"/></label><label>Horário<input type="time" value={dailyDraftTime} onChange={e=>setDailyDraftTime(e.target.value)}/></label><label>Tipo<select value={dailyDraftCategory} onChange={e=>setDailyDraftCategory(e.target.value)}><option>EVENTOS</option><option>PVP</option><option>ENTRETENIMENTO</option></select></label><button className="secondary" type="button" onClick={addDailyDraftItem}>Adicionar evento</button></div><div className="cronograma-draft-list">{dailySchedule.map(item=><div key={item.id}><b>{String(item.event_time||'').slice(0,5)} · {item.event_name}</b><span>{item.category}</span><div className="row-actions"><button className="small-button" onClick={()=>setModal({type:'daily_schedule',data:{...item,original_updated_at:item.updated_at}})}>Editar</button><button className="small-button danger-button" onClick={()=>deleteDailyScheduleItem(item)}>Remover</button></div></div>)}{dailySchedule.length===0&&<Empty text="Ainda não há itens no cronograma de hoje."/>}</div><div className="row-actions"><button className="secondary" onClick={cancelDailyScheduleEdit}>Concluir edição</button></div></>}{dailyDraft===null&&dailySchedule.length>0&&<><div className="cronograma-posted-head"><b>Cronograma publicado</b>{canManageDailySchedule&&<div className="row-actions"><button className="secondary" onClick={beginDailyScheduleEdit}>Editar cronograma</button><button className="small-button danger-button" onClick={deleteDailySchedulePost}>Excluir cronograma e imagem</button></div>}</div><div className="row-actions"><button className="secondary" onClick={copyDailyScheduleImage}>Copiar imagem</button><button className="secondary" onClick={downloadDailyScheduleImage}>Baixar imagem</button></div><img className="cronograma-generated-image" src={supabase.storage.from('lisboa-media').getPublicUrl('cronogramas/'+today()+'.png').data.publicUrl+'?v='+dailyImageVersion} alt="Cronograma do dia publicado"/></>}{dailyDraft===null&&dailySchedule.length===0&&<Empty text="Nenhum cronograma publicado hoje."/>}</section>}
       {page==='Escala do Dia' && <div className="two-col availability-layout">
         <section className="panel">
           <div className="panel-head"><div><h2>Disponibilidade</h2><p>Informe seus horários ou registre uma ausência.</p></div><button className="primary" onClick={()=>setModal({type:'availability',data:{available_date:today(),is_absent:false}})}>＋ Informar</button></div>
