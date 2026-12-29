@@ -2,6 +2,7 @@ name: Validar build do LISBOA EVENTOS
 on:
   push:
     branches:
+      - main
       - reestruturacao-equipes-pvp-nml-rec
   workflow_dispatch:
 jobs:
