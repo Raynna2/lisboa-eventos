@@ -92,7 +92,7 @@ function App() {
   const teamRoleOptionsByActor = isGeneralResponsible||isDev ? TEAM_ROLES : isResponsible ? TEAM_ROLES.filter(role=>!role.startsWith('Resp ') ) : profile?.team_role==='Resp PVP' ? ['Evento PVP','Auxiliar PVP'] : profile?.team_role==='Resp NML' ? ['Evento NML','Auxiliar NML'] : profile?.team_role==='Resp REC' ? ['Evento REC','Auxiliar REC'] : profile?.team_role==='Auxiliar PVP' ? ['Evento PVP'] : profile?.team_role==='Auxiliar NML' ? ['Evento NML'] : profile?.team_role==='Auxiliar REC' ? ['Evento REC'] : [];
   const canOpenTeam=(team)=>Boolean(profile?.status==='Ativo'&&(isGeneralResponsible||isResponsible||teamRolesByPage[team]?.includes(profile?.team_role)||(team==='Equipe REC'&&profile?.role==='TREINER')));
   const canAssignTeamRole=(role)=>teamRoleOptionsByActor.includes(role);
-  const firstAssignableTeamRole=(team)=>teamRolesByPage[team]?.find(role=>canAssignTeamRole(role))||'';
+  const firstAssignableTeamRole=(team)=>teamRolesByPage[team]?.find(role=>canAssignTeamRole(role)&&((isResponsible&&!isGeneralResponsible)?!role.startsWith('Resp '):true))||'';
   const notify = (s) => { setToast(s); window.setTimeout(() => setToast(''), 3200); };
 
   useEffect(() => {
