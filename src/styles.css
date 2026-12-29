@@ -572,3 +572,38 @@ button.small-button.danger-button:hover{
 .mystery-box-art.prata{background-image:url('/baú-prata.svg'),linear-gradient(135deg,#f1f4f7,#aab6c4)}
 .mystery-box-art.ouro{background-image:url('/baú-ouro.svg'),linear-gradient(135deg,#fff1b7,#d69c26)}
 @media(max-width:600px){.member-wallet-summary{grid-template-columns:1fr}.member-wallet-summary h3{grid-column:auto}.member-actions-grid button{flex:1 1 130px}}
+
+
+/* FUNDO OFICIAL DE FINAL DE ANO — aplicado no CSS realmente carregado pelo Vite */
+html,body,#root{
+  min-height:100%;
+  background-color:#071126!important;
+}
+body{
+  background-image:linear-gradient(180deg,rgba(5,12,28,.18),rgba(5,12,28,.28)),url('/lisboa-background.jpg')!important;
+  background-repeat:no-repeat!important;
+  background-position:center center!important;
+  background-size:cover!important;
+  background-attachment:fixed!important;
+}
+#root,.app-shell,.main-area,.login-wrap,.center-screen{
+  background-color:transparent!important;
+}
+.sidebar{
+  background:rgba(5,17,42,.58)!important;
+  border-right:1px solid rgba(190,210,255,.22)!important;
+  backdrop-filter:blur(3px)!important;
+}
+.panel,.stat,.goal-card,.modal-card,.login-card{
+  background:rgba(255,255,255,.84)!important;
+  backdrop-filter:blur(5px)!important;
+}
+.login-wrap,.center-screen{
+  background-image:linear-gradient(180deg,rgba(5,12,28,.18),rgba(5,12,28,.28)),url('/lisboa-background.jpg')!important;
+  background-position:center center!important;
+  background-size:cover!important;
+  background-repeat:no-repeat!important;
+}
+@media(max-width:760px){
+  body,.login-wrap,.center-screen{background-attachment:scroll!important;background-position:center center!important}
+}
